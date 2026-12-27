@@ -90,7 +90,7 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
     })();
     """
 
-    private static let themeLumaScript = "(function(){try{var el=document.querySelector('.topbar')||document.body;if(!el)return '';var c=getComputedStyle(el).backgroundColor||'';var m=c.match(/-?\\d+(\\.\\d+)?/g);if(!m||m.length<3)return '';var l=(0.299*+m[0]+0.587*+m[1]+0.114*+m[2])/255;return l<0.5?'dark':'light';}catch(e){return ''}})()"
+    private static let themeLumaScript = "(function(){try{var el=document.querySelector('.topbar')||document.body;if(!el)return '';var c=getComputedStyle(el).backgroundColor||'';var m=c.match(/[0-9]+/g);if(!m||m.length<3)return '';var l=(0.299*+m[0]+0.587*+m[1]+0.114*+m[2])/255;return l<0.5?'dark':'light';}catch(e){return ''}})()"
 
     func updateThemeFromPage() {
         guard let webView = webView else { return }
