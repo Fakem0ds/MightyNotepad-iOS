@@ -592,7 +592,7 @@ final class MightyBridge {
                 guard status == .authorized || status == .limited else {
                     DispatchQueue.main.async {
                         try? FileManager.default.removeItem(at: url)
-                        self?.callback("mightyFileSaved", [""])
+                        self?.host?.callback("mightyFileSaved", [""])
                     }
                     return
                 }
@@ -605,7 +605,7 @@ final class MightyBridge {
                 }, completionHandler: { success, _ in
                     DispatchQueue.main.async {
                         try? FileManager.default.removeItem(at: url)
-                        self?.callback("mightyFileSaved", [success ? name : ""])
+                        self?.host?.callback("mightyFileSaved", [success ? name : ""])
                     }
                 })
             }
