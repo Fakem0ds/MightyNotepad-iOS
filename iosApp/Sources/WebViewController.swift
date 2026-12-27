@@ -20,8 +20,89 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
     private var pendingImport: PendingImport = .none
     private var pendingExportName: String = ""
     private var fallbackLabel: UILabel?
+    private var statusBarLight = true
 
     var secureScreen = false
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        return statusBarLight ? .lightContent : .darkContent
+    }
+
+    /// Padding that keeps the page clear of the notch, the clock and the home bar.
+    /// The Android app draws the page below the status bar; on iPhone the page covers the
+    /// whole screen, so the same space is added inside the page.
+    private static let safeAreaScript = """
+    (function () {
+      function add() {
+        try {
+          if (document.getElementById('mn-ios-safe-area')) return;
+          var st = document.createElement('style');
+          st.id = 'mn-ios-safe-area';
+          st.textContent = [
+            '.topbar{padding-top:calc(var(--s-3) + env(safe-area-inset-top, 0px)) !important;}',
+            '.menu{padding-top:calc(var(--s-4) + env(safe-area-inset-top, 0px)) !important;',
+            'padding-bottom:calc(var(--s-4) + env(safe-area-inset-bottom, 0px)) !important;',
+            'padding-left:calc(var(--s-4) + env(safe-area-inset-left, 0px)) !important;}',
+            '.toast{bottom:calc(24px + env(safe-area-inset-bottom, 0px)) !important;}',
+            '.dialog-backdrop{padding-top:calc(var(--s-4) + env(safe-area-inset-top, 0px)) !important;',
+            'padding-bottom:calc(var(--s-4) + env(safe-area-inset-bottom, 0px)) !important;}',
+            '.preview-overlay{padding-top:calc(var(--s-4) + env(safe-area-inset-top, 0px)) !important;',
+            'padding-bottom:calc(var(--s-4) + env(safe-area-inset-bottom, 0px)) !important;',
+            'padding-left:calc(var(--s-4) + env(safe-area-inset-left, 0px)) !important;',
+            'padding-right:calc(var(--s-4) + env(safe-area-inset-right, 0px)) !important;}',
+            '.preview-overlay.is-fullscreen{padding:0 !important;}',
+            '.preview-overlay.is-fullscreen .preview-head{padding-top:calc(8px + env(safe-area-inset-top, 0px)) !important;',
+            'padding-left:calc(10px + env(safe-area-inset-left, 0px)) !important;',
+            'padding-right:calc(10px + env(safe-area-inset-right, 0px)) !important;}',
+            '.preview-overlay.is-fullscreen .preview-controls{padding-bottom:calc(12px + env(safe-area-inset-bottom, 0px)) !important;}'
+          ].join('');
+          (document.head || document.documentElement).appendChild(st);
+        } catch (e) {}
+      }
+      add();
+      if (!document.getElementById('mn-ios-safe-area')) {
+        document.addEventListener('DOMContentLoaded', add);
+      }
+    })();
+    """
+
+    /// Tells the phone when the page theme changes, so the clock and battery icons stay readable.
+    private static let themeWatchScript = """
+    (function () {
+      function report() {
+        try {
+          window.webkit.messageHandlers.mighty.postMessage({ type: 'theme' });
+        } catch (e) {}
+      }
+      function start() {
+        try {
+          var d = document.documentElement;
+          if (!d) return;
+          new MutationObserver(report).observe(d, {
+            attributes: true,
+            attributeFilter: ['data-mode', 'data-theme', 'data-look']
+          });
+          report();
+        } catch (e) {}
+      }
+      if (document.documentElement) start();
+      else document.addEventListener('DOMContentLoaded', start);
+    })();
+    """
+
+    private static let themeLumaScript = "(function(){try{var el=document.querySelector('.topbar')||document.body;if(!el)return '';var c=getComputedStyle(el).backgroundColor||'';var m=c.match(/-?\\d+(\\.\\d+)?/g);if(!m||m.length<3)return '';var l=(0.299*+m[0]+0.587*+m[1]+0.114*+m[2])/255;return l<0.5?'dark':'light';}catch(e){return ''}})()"
+
+    func updateThemeFromPage() {
+        guard let webView = webView else { return }
+        webView.evaluateJavaScript(WebViewController.themeLumaScript) { [weak self] value, _ in
+            guard let self = self, let mode = value as? String, !mode.isEmpty else { return }
+            let light = (mode == "dark")
+            if self.statusBarLight != light {
+                self.statusBarLight = light
+                self.setNeedsStatusBarAppearanceUpdate()
+            }
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -40,6 +121,12 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         config.mediaTypesRequiringUserActionForPlayback = []
         config.websiteDataStore = .default()
         config.userContentController.add(self, name: "mighty")
+        config.userContentController.addUserScript(
+            WKUserScript(source: WebViewController.safeAreaScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
+        config.userContentController.addUserScript(
+            WKUserScript(source: WebViewController.themeWatchScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -194,7 +281,13 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        // Reserved for future asynchronous messages from the page.
+        if let body = message.body as? [String: Any], let type = body["type"] as? String, type == "theme" {
+            updateThemeFromPage()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        updateThemeFromPage()
     }
 
     // MARK: - Pickers

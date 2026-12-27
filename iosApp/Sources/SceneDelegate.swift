@@ -17,6 +17,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
-        (window?.rootViewController as? WebViewController)?.updatePrivateOverlay()
+        if let vc = window?.rootViewController as? WebViewController {
+            vc.updatePrivateOverlay()
+            vc.updateThemeFromPage()
+        }
     }
 }
