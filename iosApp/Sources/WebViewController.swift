@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 import LocalAuthentication
 import PhotosUI
 
-enum PendingImport {
+enum PendingImport: Equatable {
     case none
     case storeFile
     case backupFile
