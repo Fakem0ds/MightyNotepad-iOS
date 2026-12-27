@@ -5,6 +5,7 @@ import PDFKit
 import Vision
 import LocalAuthentication
 import UniformTypeIdentifiers
+import Photos
 
 /// The phone side of the notepad: notes file, attachments, file pickers, OCR, PDF pages,
 /// video stills and the smaller helpers the web page asks for.
@@ -89,18 +90,18 @@ final class MightyBridge {
             return fm.fileExists(atPath: MightyPaths.attachmentURL(str(args, 0)).path) ? "1" : "0"
         case "attachmentSize":
             let url = MightyPaths.attachmentURL(str(args, 0))
-            guard fm.fileExists(atPath: url.path) else { return "" }
-            return String(fileSize(url))
+            guard fm.fileExists(atPath: url.path), let size = MightySeal.plainSize(at: url) else { return "" }
+            return String(size)
         case "deleteAttachment":
             let key = str(args, 0)
             try? fm.removeItem(at: MightyPaths.attachmentURL(key))
             return "ok"
         case "attachmentSealed":
-            return "0"
+            return MightySeal.isSealedFile(MightyPaths.attachmentURL(str(args, 0))) ? "1" : "0"
         case "sealAttachment":
-            return ""
+            return sealAttachment(str(args, 0), str(args, 1))
         case "unsealAttachment":
-            return "not-sealed"
+            return unsealAttachment(str(args, 0), str(args, 1))
 
         // Folder, backups and export
         case "pickFolder":
@@ -121,15 +122,15 @@ final class MightyBridge {
         case "writeFileToFolder":
             return writeFileToFolder(str(args, 0), str(args, 1), str(args, 2))
         case "exportAttachment":
-            return exportAttachmentToFolder(str(args, 0), str(args, 1))
+            return exportAttachmentToFolder(str(args, 0), str(args, 1), raw: false)
         case "exportAttachmentRaw":
-            return exportAttachmentToFolder(str(args, 0), str(args, 1))
+            return exportAttachmentToFolder(str(args, 0), str(args, 1), raw: true)
         case "saveFileOnce":
             return saveFileOnce(str(args, 0), str(args, 1), str(args, 2))
         case "exportAttachmentOnce":
-            return exportAttachmentOnce(str(args, 0), str(args, 1))
+            return exportAttachmentOnce(str(args, 0), str(args, 1), str(args, 2))
         case "exportAttachmentRawOnce":
-            return exportAttachmentOnce(str(args, 0), str(args, 1))
+            return exportAttachmentRawOnce(str(args, 0), str(args, 1))
         case "pickBackupFile":
             host?.presentImportPicker(.backupFile)
             return "started"
@@ -145,7 +146,7 @@ final class MightyBridge {
             host?.presentImportPicker(.storeFile)
             return "started"
         case "pickStoreFileFor":
-            host?.presentImportPicker(.storeFile, types: pickerTypes(for: str(args, 0)))
+            host?.presentAttachmentSource(for: str(args, 0))
             return "started"
         case "storePickedFile":
             return storePickedFile(str(args, 0))
@@ -231,12 +232,16 @@ final class MightyBridge {
         case "videoStillGet":
             return videoStillResult(str(args, 0))
         case "startGifExtract":
-            return "err|unsupported"
+            return startGifExtract(
+                str(args, 0), int(args, 1), int(args, 2), int(args, 3), int(args, 4),
+                int(args, 6), int(args, 7), int(args, 8), int(args, 9)
+            )
         case "gifExtractProgress":
-            return "err|unsupported"
+            return gifExtractProgress()
         case "gifFrameChunk":
-            return ""
+            return gifFrameChunk(int(args, 0), int(args, 1))
         case "cancelGifExtract":
+            cancelGifExtract()
             return ""
         case "videoPreviewUrl":
             return previewURL(str(args, 0))
@@ -309,13 +314,18 @@ final class MightyBridge {
 
     private func readAttachment(_ key: String) -> String {
         let url = MightyPaths.attachmentURL(key)
-        guard let data = try? Data(contentsOf: url) else { return "" }
-        return data.base64EncodedString()
+        guard let plain = MightySeal.plainData(at: url) else { return "" }
+        return plain.base64EncodedString()
     }
 
     private func readAttachmentChunk(_ key: String, _ offset: Int, _ count: Int) -> String {
         guard offset >= 0, count > 0, count <= 1_048_576 else { return "" }
         let url = MightyPaths.attachmentURL(key)
+        if MightySeal.isSealedFile(url) {
+            guard let plain = MightySeal.plainData(at: url), offset < plain.count else { return "" }
+            let end = min(plain.count, offset + count)
+            return plain.subdata(in: offset..<end).base64EncodedString()
+        }
         guard let size = try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber,
               offset < size.intValue else { return "" }
         let length = min(count, size.intValue - offset)
@@ -329,10 +339,49 @@ final class MightyBridge {
     private func attachmentHead(_ key: String, _ count: Int) -> String {
         guard count > 0, count <= 4096 else { return "" }
         let url = MightyPaths.attachmentURL(key)
+        guard fm.fileExists(atPath: url.path) else { return "" }
+        if MightySeal.isSealedFile(url) {
+            guard let plain = MightySeal.plainData(at: url), !plain.isEmpty else { return "" }
+            return plain.prefix(count).base64EncodedString()
+        }
         guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: count), !data.isEmpty else { return "" }
         return data.base64EncodedString()
+    }
+
+    private static let videoExts: Set<String> = [
+        "mp4", "m4v", "mov", "mkv", "webm", "avi", "3gp", "3g2",
+        "ts", "m2ts", "mts", "flv", "wmv", "mpg", "mpeg", "ogv"
+    ]
+
+    private func sealAttachment(_ key: String, _ mime: String) -> String {
+        let url = MightyPaths.attachmentURL(key)
+        guard !key.isEmpty, fm.fileExists(atPath: url.path) else { return "skip" }
+        if MightySeal.isSealedFile(url) { return "skip" }
+        let ext = (key as NSString).pathExtension.lowercased()
+        guard mime.lowercased().hasPrefix("video/") || MightyBridge.videoExts.contains(ext) else { return "skip" }
+        guard let plain = try? Data(contentsOf: url), let sealed = MightySeal.seal(plain) else { return "err" }
+        do {
+            try sealed.write(to: url, options: .atomic)
+            return "ok"
+        } catch {
+            return "err"
+        }
+    }
+
+    private func unsealAttachment(_ source: String, _ destination: String) -> String {
+        guard !source.isEmpty, !destination.isEmpty else { return "err" }
+        let sourceURL = MightyPaths.attachmentURL(source)
+        guard fm.fileExists(atPath: sourceURL.path) else { return "err" }
+        guard MightySeal.isSealedFile(sourceURL) else { return "not-sealed" }
+        guard let plain = MightySeal.plainData(at: sourceURL), let sealed = MightySeal.seal(plain) else { return "err" }
+        do {
+            try sealed.write(to: MightyPaths.attachmentURL(destination), options: .atomic)
+            return "ok:\(plain.count)"
+        } catch {
+            return "err"
+        }
     }
 
     // MARK: - Folder backups
@@ -419,13 +468,19 @@ final class MightyBridge {
         }
     }
 
-    private func exportAttachmentToFolder(_ key: String, _ rawName: String) -> String {
+    private func exportAttachmentToFolder(_ key: String, _ rawName: String, raw: Bool) -> String {
         guard let folder = folderURL() else { return "no-folder" }
         let source = MightyPaths.attachmentURL(key)
         guard fm.fileExists(atPath: source.path) else { return "err" }
         let name = uniqueName(rawName, in: folder)
         do {
-            try fm.copyItem(at: source, to: folder.appendingPathComponent(name))
+            let dest = folder.appendingPathComponent(name)
+            if raw {
+                try fm.copyItem(at: source, to: dest)
+            } else {
+                guard let plain = MightySeal.plainData(at: source) else { return "err" }
+                try plain.write(to: dest, options: .atomic)
+            }
             return "ok:\(name)"
         } catch {
             return "err"
@@ -462,16 +517,99 @@ final class MightyBridge {
         return "started"
     }
 
-    private func exportAttachmentOnce(_ key: String, _ name: String) -> String {
+    private func exportAttachmentOnce(_ key: String, _ name: String, _ mime: String) -> String {
+        let safeName = name.isEmpty ? "file" : name
+        let kind = convertKind(forKey: key)
+        if kind == "text-mp4" || kind == "mp4-gif" {
+            return saveToGallery(key: key, name: safeName, mime: mime)
+        }
+        let source = MightyPaths.attachmentURL(key)
+        guard let plain = MightySeal.plainData(at: source) else { return "err" }
+        let url = exportURL(name: safeName)
+        do {
+            try plain.write(to: url, options: .atomic)
+        } catch {
+            return "err"
+        }
+        host?.presentExportPicker(fileURL: url, name: url.lastPathComponent)
+        return "started"
+    }
+
+    private func exportAttachmentRawOnce(_ key: String, _ name: String) -> String {
+        let safeName = name.isEmpty ? "file" : name
         let source = MightyPaths.attachmentURL(key)
         guard fm.fileExists(atPath: source.path) else { return "err" }
-        let url = exportURL(name: name)
+        let url = exportURL(name: safeName)
         do {
             try fm.copyItem(at: source, to: url)
         } catch {
             return "err"
         }
         host?.presentExportPicker(fileURL: url, name: url.lastPathComponent)
+        return "started"
+    }
+
+    /// True when the saved attachment belongs to a Convert result (the page marks
+    /// those notes with convertKind in notes.json).
+    private func convertKind(forKey key: String) -> String {
+        guard !key.isEmpty,
+              let data = try? Data(contentsOf: MightyPaths.notes), data.count <= 33_554_432,
+              let root = try? JSONSerialization.jsonObject(with: data) else { return "" }
+        var list: [[String: Any]] = []
+        if let arr = root as? [[String: Any]] {
+            list = arr
+        } else if let obj = root as? [String: Any] {
+            for (_, value) in obj {
+                if let arr = value as? [[String: Any]] { list.append(contentsOf: arr) }
+            }
+        }
+        for note in list {
+            guard let kind = note["convertKind"] as? String, !kind.isEmpty else { continue }
+            if let items = note["fileItems"] as? [[String: Any]] {
+                for item in items where (item["key"] as? String) == key {
+                    return kind
+                }
+            }
+        }
+        return ""
+    }
+
+    /// Saves a restored MP4 or a made GIF to the iPhone photo library (the gallery).
+    private func saveToGallery(key: String, name: String, mime: String) -> String {
+        let source = MightyPaths.attachmentURL(key)
+        guard let plain = MightySeal.plainData(at: source) else { return "err" }
+        let url = exportURL(name: name)
+        do {
+            try plain.write(to: url, options: .atomic)
+        } catch {
+            return "err"
+        }
+        let lowerName = name.lowercased()
+        let lowerMime = mime.lowercased()
+        let isVideo = lowerMime.hasPrefix("video/") || lowerName.hasSuffix(".mp4") || lowerName.hasSuffix(".mov") || lowerName.hasSuffix(".m4v")
+        DispatchQueue.main.async { [weak self] in
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                guard status == .authorized || status == .limited else {
+                    DispatchQueue.main.async {
+                        try? FileManager.default.removeItem(at: url)
+                        self?.callback("mightyFileSaved", [""])
+                    }
+                    return
+                }
+                PHPhotoLibrary.shared().performChanges({
+                    let request = PHAssetCreationRequest.forAsset()
+                    let options = PHAssetResourceCreationOptions()
+                    options.originalFilename = name
+                    let type: PHAssetResourceType = isVideo ? .video : .photo
+                    request.addResource(with: type, fileURL: url, options: options)
+                }, completionHandler: { success, _ in
+                    DispatchQueue.main.async {
+                        try? FileManager.default.removeItem(at: url)
+                        self?.callback("mightyFileSaved", [success ? name : ""])
+                    }
+                })
+            }
+        }
         return "started"
     }
 
@@ -486,16 +624,6 @@ final class MightyBridge {
         } catch {
             return "err"
         }
-    }
-
-    private func pickerTypes(for mode: String) -> [UTType] {
-        let m = mode.lowercased()
-        if m.contains("image") { return [.image] }
-        if m.contains("video") { return [.movie, .video] }
-        if m.contains("audio") { return [.audio] }
-        if m.contains("pdf") { return [.pdf] }
-        if m.contains("text") { return [.plainText, .text] }
-        return [.item]
     }
 
     // MARK: - Attachment URLs for the page
@@ -532,11 +660,177 @@ final class MightyBridge {
         guard fm.fileExists(atPath: source.path) else { return "err" }
         let url = exportURL(name: name)
         do {
-            try fm.copyItem(at: source, to: url)
+            if let plain = MightySeal.plainData(at: source) {
+                try plain.write(to: url, options: .atomic)
+            } else {
+                return "err"
+            }
         } catch {
             return "err"
         }
         return (host?.presentShare(items: [url]) ?? false) ? "ok" : "err|library"
+    }
+
+    // MARK: - GIF frames from a video
+
+    private var gifFrames: [String] = []
+    private var gifWidth = 0
+    private var gifHeight = 0
+    private var gifTotal = 0
+    private var gifReady = false
+    private var gifError = ""
+    private var gifGen = 0
+    private let gifLock = NSLock()
+
+    private func startGifExtract(
+        _ key: String, _ startMs: Int, _ endMs: Int, _ fps: Int, _ width: Int,
+        _ cropX: Int, _ cropY: Int, _ cropW: Int, _ cropH: Int
+    ) -> String {
+        gifGen += 1
+        let genId = gifGen
+        gifLock.lock()
+        gifFrames = []
+        gifReady = false
+        gifError = ""
+        gifWidth = 0
+        gifHeight = 0
+        gifTotal = 0
+        gifLock.unlock()
+
+        let url = MightyPaths.attachmentURL(key)
+        guard fm.fileExists(atPath: url.path) else { return "err|missing" }
+        let sealed = MightySeal.isSealedFile(url)
+        let workURL: URL
+        if sealed {
+            guard let plain = MightySeal.plainData(at: url) else { return "err|missing" }
+            let tmp = MightyPaths.exportDir.appendingPathComponent("gif-src-" + UUID().uuidString + ".mp4")
+            do { try plain.write(to: tmp) } catch { return "err|decode" }
+            workURL = tmp
+        } else {
+            workURL = url
+        }
+        let asset = AVURLAsset(url: workURL)
+        guard let track = asset.tracks(withMediaType: .video).first else {
+            if sealed { try? fm.removeItem(at: workURL) }
+            return "err|novideo"
+        }
+        let seconds = CMTimeGetSeconds(asset.duration)
+        let durationMs = seconds.isFinite ? Int((seconds * 1000).rounded()) : 0
+        let start = max(0, min(startMs, max(0, durationMs - 100)))
+        let end = endMs > start ? min(endMs, max(durationMs, start + 1000)) : min(max(durationMs, start + 1000), start + 1000)
+        let rate = max(2, min(24, fps <= 0 ? 10 : fps))
+        let size = track.naturalSize.applying(track.preferredTransform)
+        let srcW = abs(size.width)
+        let srcH = abs(size.height)
+        guard srcW > 1, srcH > 1 else {
+            if sealed { try? fm.removeItem(at: workURL) }
+            return "err|novideo"
+        }
+        var crop = CGRect(x: 0, y: 0, width: srcW, height: srcH)
+        if cropW > 0 && cropH > 0 {
+            crop = CGRect(
+                x: srcW * CGFloat(cropX) / 1000.0,
+                y: srcH * CGFloat(cropY) / 1000.0,
+                width: srcW * CGFloat(cropW) / 1000.0,
+                height: srcH * CGFloat(cropH) / 1000.0
+            ).intersection(CGRect(x: 0, y: 0, width: srcW, height: srcH))
+        }
+        guard crop.width > 1, crop.height > 1 else {
+            if sealed { try? fm.removeItem(at: workURL) }
+            return "err|decode"
+        }
+        let outW = max(64, min(width <= 0 ? 320 : width, 720))
+        let outH = max(1, Int((CGFloat(outW) * crop.height / crop.width).rounded()))
+        let total = max(1, Int((Double(max(0, end - start)) / 1000.0 * Double(rate)).rounded()))
+        gifLock.lock()
+        gifWidth = outW
+        gifHeight = outH
+        gifTotal = total
+        gifLock.unlock()
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        generator.maximumSize = CGSize(width: srcW, height: srcH)
+        worker.async { [weak self] in
+            guard let self = self else { return }
+            defer {
+                if sealed { try? FileManager.default.removeItem(at: workURL) }
+            }
+            let scale = CGFloat(outW) / crop.width
+            for i in 0..<total {
+                self.gifLock.lock()
+                let cancelled = (self.gifGen != genId)
+                self.gifLock.unlock()
+                if cancelled { return }
+                let ms = start + Int((Double(i) * 1000.0 / Double(rate)).rounded())
+                let time = CMTime(value: CMTimeValue(max(0, ms)), timescale: 1000)
+                guard let cg = try? generator.copyCGImage(at: time, actualTime: nil) else { continue }
+                let oriented = UIImage(cgImage: cg)
+                let w0 = oriented.size.width
+                let h0 = oriented.size.height
+                guard w0 > 1, h0 > 1 else { continue }
+                let cropScaled = CGRect(
+                    x: crop.origin.x * w0 / srcW,
+                    y: crop.origin.y * h0 / srcH,
+                    width: crop.width * w0 / srcW,
+                    height: crop.height * h0 / srcH
+                )
+                let k = CGFloat(outW) / max(1, cropScaled.width)
+                let drawRect = CGRect(
+                    x: -cropScaled.origin.x * k,
+                    y: -cropScaled.origin.y * k,
+                    width: w0 * k,
+                    height: h0 * k
+                )
+                let renderer = UIGraphicsImageRenderer(size: CGSize(width: outW, height: outH))
+                let frame = renderer.image { _ in
+                    oriented.draw(in: drawRect)
+                }
+                guard let jpeg = frame.jpegData(compressionQuality: 0.82) else { continue }
+                self.gifLock.lock()
+                if self.gifGen == genId {
+                    self.gifFrames.append(jpeg.base64EncodedString())
+                }
+                self.gifLock.unlock()
+            }
+            self.gifLock.lock()
+            if self.gifGen == genId {
+                self.gifReady = true
+            }
+            self.gifLock.unlock()
+        }
+        return "ok|\(outW)|\(outH)|\(total)"
+    }
+
+    private func gifExtractProgress() -> String {
+        gifLock.lock()
+        defer { gifLock.unlock() }
+        if !gifError.isEmpty { return "err|" + gifError }
+        let state = gifReady ? "ready|" : "run|"
+        return state + "\(gifFrames.count)|\(gifTotal)|\(gifWidth)|\(gifHeight)"
+    }
+
+    private func gifFrameChunk(_ start: Int, _ count: Int) -> String {
+        gifLock.lock()
+        defer { gifLock.unlock() }
+        let size = gifFrames.count
+        let from = max(0, min(start, size))
+        let to = min(size, max(0, count) + from)
+        if from >= to { return "ok|" }
+        return "ok|" + gifFrames[from..<to].joined(separator: "|")
+    }
+
+    private func cancelGifExtract() {
+        gifGen += 1
+        gifLock.lock()
+        gifFrames = []
+        gifReady = false
+        gifWidth = 0
+        gifHeight = 0
+        gifTotal = 0
+        gifLock.unlock()
     }
 
     private func loadImage(_ key: String) -> UIImage? {

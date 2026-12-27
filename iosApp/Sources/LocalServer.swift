@@ -219,6 +219,14 @@ final class LocalServer {
     }
 
     private func serveFile(_ conn: NWConnection, url: URL, mime: String, rangeHeader: String?, isHead: Bool) {
+        if MightySeal.isSealedFile(url) {
+            guard let plain = MightySeal.plainData(at: url) else {
+                respond(conn, status: "404 Not Found", headers: [:], body: Data())
+                return
+            }
+            serveData(conn, data: plain, mime: mime, rangeHeader: rangeHeader, isHead: isHead)
+            return
+        }
         let fm = FileManager.default
         guard let attrs = try? fm.attributesOfItem(atPath: url.path),
               let sizeNum = attrs[.size] as? NSNumber else {
@@ -272,6 +280,52 @@ final class LocalServer {
             headers: headers,
             body: body,
             declaredLength: isHead ? length : Int64(body.count)
+        )
+    }
+
+    private func serveData(_ conn: NWConnection, data: Data, mime: String, rangeHeader: String?, isHead: Bool) {
+        let total = data.count
+        var start = 0
+        var end = total - 1
+        var partial = false
+        if let rh = rangeHeader, rh.hasPrefix("bytes=") {
+            let spec = rh.dropFirst(6).split(separator: ",").first.map(String.init) ?? ""
+            let bounds = spec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+            if bounds.count == 2 {
+                if let s = Int(bounds[0]) {
+                    start = max(0, min(s, max(0, total - 1)))
+                    if let e = Int(bounds[1]) { end = min(e, total - 1) }
+                    partial = true
+                } else if let len = Int(bounds[1]) {
+                    start = max(0, total - len)
+                    partial = true
+                }
+            }
+        }
+        if total <= 0 {
+            start = 0
+            end = -1
+        }
+        if end < start { end = start }
+        let length = total <= 0 ? 0 : (end - start + 1)
+        var body = Data()
+        if !isHead && length > 0 {
+            body = data.subdata(in: start..<(start + length))
+        }
+        var headers: [String: String] = [
+            "Content-Type": mime,
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-cache"
+        ]
+        if partial {
+            headers["Content-Range"] = "bytes \(start)-\(end)/\(total)"
+        }
+        respond(
+            conn,
+            status: partial ? "206 Partial Content" : "200 OK",
+            headers: headers,
+            body: body,
+            declaredLength: isHead ? Int64(length) : Int64(body.count)
         )
     }
 

@@ -469,19 +469,29 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
     /// The Android app opens the phone's picker for these buttons; here the same happens
     /// without the browser's camera menu.
     func presentAttachmentSource(for kind: String) {
+        let k = kind.trimmingCharacters(in: .whitespaces)
+        // TEXT -> MP4 reads a sealed .txt file, so it only opens the Files picker.
+        if k == "text/plain" || k == ".txt" || k == "text/*" {
+            presentImportPicker(.storeFile, types: [.plainText, .text])
+            return
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            self.pendingMediaKind = kind
-            let isFile = (kind == "noteFileInput")
+            self.pendingMediaKind = k
+            let allowVideo = (k == "noteFileInput" || k == "video/*")
             let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-            sheet.addAction(UIAlertAction(title: isFile ? "Photos & Videos" : "Photo Library", style: .default) { _ in
-                self.presentPhotoPicker(allowVideo: isFile)
+            sheet.addAction(UIAlertAction(title: allowVideo ? "Photos & Videos" : "Photo Library", style: .default) { _ in
+                self.presentPhotoPicker(allowVideo: allowVideo)
             })
             sheet.addAction(UIAlertAction(title: "Choose Files", style: .default) { _ in
-                if isFile {
+                if k == "noteFileInput" {
                     self.presentImportPicker(.storeFile, types: [.item])
+                } else if k == "video/*" {
+                    self.presentImportPicker(.storeFile, types: [.movie, .video])
+                } else if k == "image/*" {
+                    self.presentImportPicker(.storeFile, types: [.image])
                 } else {
-                    self.presentImportPicker(.mediaInput(kind), types: [.image])
+                    self.presentImportPicker(.mediaInput(k), types: [.image])
                 }
             })
             sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
@@ -494,6 +504,16 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
             }
             self.present(sheet, animated: true, completion: nil)
         }
+    }
+
+    /// Kinds that hand the picked file back to the page through mightyPickedFileInfo
+    /// (Add file on a Files page, and the Convert jobs that pick a picture or a video).
+    private func mediaUsesPickedFile(_ kind: String) -> Bool {
+        return kind == "noteFileInput" || kind == "image/*" || kind == "video/*"
+    }
+
+    private func mediaIsImageOnly(_ kind: String) -> Bool {
+        return kind == "noteImageInput" || kind == "coverInput" || kind == "image/*"
     }
 
     private func presentPhotoPicker(allowVideo: Bool) {
@@ -514,13 +534,15 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         pendingMediaKind = ""
         picker.dismiss(animated: true) { [weak self] in
             guard let self = self, !target.isEmpty, let provider = results.first?.itemProvider else { return }
-            let isFile = (target == "noteFileInput")
+            let isFile = self.mediaUsesPickedFile(target)
             let types = provider.registeredTypeIdentifiers
             let typeId: String?
-            if isFile {
-                typeId = types.first
+            if self.mediaIsImageOnly(target) {
+                typeId = types.first(where: { UTType($0)?.conforms(to: .image) == true }) ?? types.first
+            } else if target == "video/*" {
+                typeId = types.first(where: { UTType($0)?.conforms(to: .movie) == true }) ?? types.first
             } else {
-                typeId = types.first(where: { UTType($0)?.conforms(to: .image) == true })
+                typeId = types.first
             }
             guard let tid = typeId else { return }
             let ut = UTType(tid)

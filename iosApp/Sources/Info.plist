@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlock hidden notes and locked files with Face ID or Touch ID.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save restored videos and made GIFs to your photo library.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Only used if you choose to take a photo in a file picker.</string>
 	<key>NSMicrophoneUsageDescription</key>
