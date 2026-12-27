@@ -2,23 +2,26 @@ import UIKit
 import WebKit
 import UniformTypeIdentifiers
 import LocalAuthentication
+import PhotosUI
 
 enum PendingImport {
     case none
     case storeFile
     case backupFile
     case folderPick
+    case mediaInput(String)
 }
 
 /// Hosts the Mighty Notepad web app and connects it to the phone (the same job
 /// MainActivity does on Android).
-final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, UIDocumentPickerDelegate {
+final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, UIDocumentPickerDelegate, PHPickerViewControllerDelegate {
 
     private var webView: WKWebView!
     private var bridge: MightyBridge!
     private var blurView: UIVisualEffectView?
     private var pendingImport: PendingImport = .none
     private var pendingExportName: String = ""
+    private var pendingMediaKind: String = ""
     private var fallbackLabel: UILabel?
     private var statusBarLight = true
 
@@ -90,6 +93,52 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
     })();
     """
 
+    /// The page's Add file / Attach image / cover buttons are plain browser file inputs.
+    /// On Android the app opens the phone picker for them. Here they are sent to the phone
+    /// picker too, so the browser camera menu never shows and picked files reach the page.
+    private static let inputPickScript = """
+    (function () {
+      function open(kind) {
+        try { window.prompt('MNB:' + JSON.stringify(['iosPickFrom', kind])); } catch (e) {}
+      }
+      function kindFor(el) {
+        if (!el || !el.closest) return '';
+        if (el.id === 'noteFileInput') return 'noteFileInput';
+        if (el.id === 'noteImageInput') return 'noteImageInput';
+        if (el.id === 'coverInput') return 'coverInput';
+        var label = el.closest('label.add-entry-btn, label.attach-label');
+        if (label) {
+          var f = label.getAttribute('for');
+          if (f === 'noteFileInput') return 'noteFileInput';
+          if (f === 'noteImageInput') return 'noteImageInput';
+        }
+        return '';
+      }
+      document.addEventListener('click', function (e) {
+        var kind = kindFor(e.target);
+        if (!kind) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        open(kind);
+      }, true);
+      window.__mnFillInput = function (id, name, key, mime) {
+        try {
+          if (!id || !key) return;
+          fetch('/att/' + encodeURIComponent(key)).then(function (r) { return r.blob(); }).then(function (b) {
+            var f = new File([b], name || 'file', { type: mime || b.type || 'application/octet-stream' });
+            var dt = new DataTransfer();
+            dt.items.add(f);
+            var inp = document.getElementById(id);
+            if (!inp) return;
+            inp.files = dt.files;
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+          }).catch(function () {});
+        } catch (e) {}
+      };
+    })();
+    """
+
     private static let themeLumaScript = "(function(){try{var el=document.querySelector('.topbar')||document.body;if(!el)return '';var c=getComputedStyle(el).backgroundColor||'';var m=c.match(/[0-9]+/g);if(!m||m.length<3)return '';var l=(0.299*+m[0]+0.587*+m[1]+0.114*+m[2])/255;return l<0.5?'dark':'light';}catch(e){return ''}})()"
 
     func updateThemeFromPage() {
@@ -126,6 +175,9 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         )
         config.userContentController.addUserScript(
             WKUserScript(source: WebViewController.themeWatchScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
+        config.userContentController.addUserScript(
+            WKUserScript(source: WebViewController.inputPickScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
 
         webView = WKWebView(frame: .zero, configuration: config)
@@ -341,6 +393,24 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
             return
         }
 
+        if case .mediaInput(let target) = mode {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let fm = FileManager.default
+            let key = "pick-" + UUID().uuidString
+            let att = MightyPaths.attachmentURL(key)
+            try? fm.removeItem(at: att)
+            do {
+                try fm.copyItem(at: url, to: att)
+            } catch {
+                return
+            }
+            let name = url.lastPathComponent
+            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            fillInput(target: target, name: name, key: key, mime: mime)
+            return
+        }
+
         if mode == .none {
             // Export picker finished.
             let name = pendingExportName
@@ -391,6 +461,114 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
 
     func finishExport(_ selectedName: String) {
         callback("mightyFileSaved", [selectedName])
+    }
+
+    // MARK: - Adding photos, videos and files to a page
+
+    /// Called when the page's Add file / Attach image / cover button is tapped.
+    /// The Android app opens the phone's picker for these buttons; here the same happens
+    /// without the browser's camera menu.
+    func presentAttachmentSource(for kind: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.pendingMediaKind = kind
+            let isFile = (kind == "noteFileInput")
+            let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+            sheet.addAction(UIAlertAction(title: isFile ? "Photos & Videos" : "Photo Library", style: .default) { _ in
+                self.presentPhotoPicker(allowVideo: isFile)
+            })
+            sheet.addAction(UIAlertAction(title: "Choose Files", style: .default) { _ in
+                if isFile {
+                    self.presentImportPicker(.storeFile, types: [.item])
+                } else {
+                    self.presentImportPicker(.mediaInput(kind), types: [.image])
+                }
+            })
+            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
+                self.pendingMediaKind = ""
+            })
+            if let pop = sheet.popoverPresentationController {
+                pop.sourceView = self.view
+                pop.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
+                pop.permittedArrowDirections = []
+            }
+            self.present(sheet, animated: true, completion: nil)
+        }
+    }
+
+    private func presentPhotoPicker(allowVideo: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            var cfg = PHPickerConfiguration(photoLibrary: .shared())
+            cfg.filter = allowVideo ? .any(of: [.images, .videos]) : .images
+            cfg.selectionLimit = 1
+            cfg.preferredAssetRepresentationMode = .current
+            let picker = PHPickerViewController(configuration: cfg)
+            picker.delegate = self
+            self.present(picker, animated: true, completion: nil)
+        }
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        let target = pendingMediaKind
+        pendingMediaKind = ""
+        picker.dismiss(animated: true) { [weak self] in
+            guard let self = self, !target.isEmpty, let provider = results.first?.itemProvider else { return }
+            let isFile = (target == "noteFileInput")
+            let types = provider.registeredTypeIdentifiers
+            let typeId: String?
+            if isFile {
+                typeId = types.first
+            } else {
+                typeId = types.first(where: { UTType($0)?.conforms(to: .image) == true })
+            }
+            guard let tid = typeId else { return }
+            let ut = UTType(tid)
+            let ext = ut?.preferredFilenameExtension ?? "dat"
+            let base = provider.suggestedName ?? (isFile ? "file" : "image")
+            let name = base.contains(".") ? base : base + "." + ext
+            let mime = ut?.preferredMIMEType ?? "application/octet-stream"
+            provider.loadFileRepresentation(forTypeIdentifier: tid) { [weak self] url, _ in
+                guard let self = self, let url = url else { return }
+                let fm = FileManager.default
+                let tmp = MightyPaths.appSupport.appendingPathComponent("pick-" + UUID().uuidString)
+                do {
+                    try? fm.removeItem(at: tmp)
+                    try fm.copyItem(at: url, to: tmp)
+                } catch {
+                    return
+                }
+                let size = (try? fm.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? -1
+                DispatchQueue.main.async {
+                    if isFile {
+                        let dest = MightyPaths.pickedFile
+                        try? fm.removeItem(at: dest)
+                        do {
+                            try fm.moveItem(at: tmp, to: dest)
+                        } catch {
+                            return
+                        }
+                        try? name.write(to: MightyPaths.pickedName, atomically: true, encoding: .utf8)
+                        self.callback("mightyPickedFileInfo", [name, String(size)])
+                    } else {
+                        let key = "pick-" + UUID().uuidString
+                        let att = MightyPaths.attachmentURL(key)
+                        try? fm.removeItem(at: att)
+                        do {
+                            try fm.moveItem(at: tmp, to: att)
+                        } catch {
+                            return
+                        }
+                        self.fillInput(target: target, name: name, key: key, mime: mime)
+                    }
+                }
+            }
+        }
+    }
+
+    func fillInput(target: String, name: String, key: String, mime: String) {
+        let js = "window.__mnFillInput && window.__mnFillInput(\(jsString(target)), \(jsString(name)), \(jsString(key)), \(jsString(mime)))"
+        eval(js)
     }
 
     // MARK: - Sharing and Face ID

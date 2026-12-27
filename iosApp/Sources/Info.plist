@@ -24,6 +24,10 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlock hidden notes and locked files with Face ID or Touch ID.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Only used if you choose to take a photo in a file picker.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Only used if you choose to record a video in a file picker.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

@@ -170,6 +170,11 @@ final class MightyBridge {
             host?.secureScreen = bool(args, 0)
             return ""
 
+        // File buttons inside the page (Add file, Attach image, cover)
+        case "iosPickFrom":
+            host?.presentAttachmentSource(for: str(args, 0))
+            return "started"
+
         // Face ID / Touch ID
         case "bio.hasFingerprint":
             let ctx = LAContext()
