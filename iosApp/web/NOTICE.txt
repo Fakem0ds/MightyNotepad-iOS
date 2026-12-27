@@ -1,0 +1,5 @@
+Mighty Notepad — Copyright (c) 2026 the app author. All rights reserved.
+
+This application and the sealed code payload it carries are the author's
+work. Copying, decompiling, modifying, rebranding or redistributing them,
+in whole or in part, without written permission is not allowed.

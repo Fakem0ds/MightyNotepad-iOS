@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>The Mighty Notepad!</title>
+  <meta name="description" content="A comic-book notepad with saved notes, drafts, hidden pages and a recycle bin. No ads, no accounts, no nonsense." />
+  <meta name="theme-color" content="#fbf3df" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffd23f' stroke='%23171310' stroke-width='3'/%3E%3Cpath d='M8 10h16M8 16h16M8 22h16' stroke='%23171310' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E" />
+<script src="payload.js"></script>
+<script>
+(function(){
+  var b=atob(window.__MN),a=new Uint8Array(b.length),i;
+  for(i=0;i<b.length;i++)a[i]=b.charCodeAt(i);
+  var s=(2654435769^2135587861)>>>0||1,t,u;
+  for(i=0;i<a.length;i++){
+    if((i&3)===0){s^=(s<<13)>>>0;s>>>=0;s^=s>>>17;s>>>=0;s^=(s<<5)>>>0;s>>>=0;}
+    a[i]^=(s>>>((i&3)*8))&255;
+  }
+  var n=new DataView(a.buffer).getUint32(0,true);
+  var txt=new TextDecoder('utf-8').decode(a.subarray(4,4+n));
+  var k=txt.indexOf('/*__MN_SPLIT__*/');
+  var st=document.createElement('style');
+  st.textContent=k<0?'':txt.slice(0,k);
+  (document.head||document.documentElement).appendChild(st);
+  window.__MNJS=k<0?'':txt.slice(k+17);
+})();
+</script>
+</head>
+<body>
+  <a class="skip-link" href="#app">Skip to the notepad</a>
+
+  <header class="topbar">
+    <button class="hamburger" id="menuBtn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="menu">
+      <span class="burger-line"></span>
+      <span class="burger-line"></span>
+      <span class="burger-line"></span>
+    </button>
+
+    <button class="brand" type="button" data-action="home" aria-label="Back to the welcome page">
+      <span class="brand-kicker">THE MIGHTY</span>
+      <span class="brand-name">NOTEPAD<span class="bang">!</span></span>
+    </button>
+
+    <span class="spacer"></span>
+
+    <button class="icon-btn" id="favBtn" type="button" data-action="open-favorites" aria-label="Pin a favorite" title="Pin a favorite" hidden>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 3.5h6l-1.2 5.4 4.2 2.9v1.7H6v-1.7l4.2-2.9z"></path>
+        <line x1="12" y1="13.5" x2="12" y2="21"></line>
+      </svg>
+    </button>
+
+    <button class="icon-btn" id="searchBtn" type="button" data-action="toggle-search" aria-label="Search this shelf" title="Search this shelf" aria-expanded="false" hidden>
+      <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="10.8" cy="10.8" r="7.1" fill="currentColor" fill-opacity="0.1"></circle>
+        <line x1="16.1" y1="16.1" x2="21" y2="21" stroke-width="2.7"></line>
+      </svg>
+    </button>
+
+    <button class="icon-btn" id="pinSettingsBtn" type="button" data-action="pin-settings" aria-label="PIN settings" title="PIN settings" hidden>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"></circle>
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path>
+      </svg>
+    </button>
+
+    <button class="icon-btn" id="linkSettingsBtn" type="button" data-action="link-settings" aria-label="Link lock settings" title="Link lock settings" hidden>
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="4" y1="7" x2="20" y2="7"></line>
+        <circle cx="9" cy="7" r="2.4"></circle>
+        <line x1="4" y1="17" x2="20" y2="17"></line>
+        <circle cx="15" cy="17" r="2.4"></circle>
+      </svg>
+    </button>
+  </header>
+
+  <main id="app" tabindex="-1"></main>
+
+  <div class="scrim" id="scrim" aria-hidden="true"></div>
+
+  <aside class="menu" id="menu" role="dialog" aria-modal="true" aria-labelledby="menuTitle" aria-hidden="true">
+    <div class="menu-head">
+      <div>
+        <p class="menu-kicker">TABLE OF CONTENTS</p>
+        <h2 class="menu-title" id="menuTitle">THE MENU</h2>
+      </div>
+      <button class="menu-close" id="menuClose" type="button" aria-label="Close menu">&#10005;</button>
+    </div>
+
+    <nav class="menu-nav" aria-label="Notepad sections">
+      <button class="menu-item" type="button" data-view="saved">
+        <span class="chap">01</span>
+        <span class="menu-label">Saved</span>
+        <span class="count" data-count="saved">0</span>
+      </button>
+      <button class="menu-item" type="button" data-view="drafts">
+        <span class="chap">02</span>
+        <span class="menu-label">Drafts</span>
+        <span class="count" data-count="draft">0</span>
+      </button>
+      <button class="menu-item" type="button" data-view="hidden">
+        <span class="chap">03</span>
+        <span class="menu-label">Hidden</span>
+        <span class="count" data-count="hidden">0</span>
+      </button>
+      <button class="menu-item" type="button" data-view="links">
+        <span class="chap">04</span>
+        <span class="menu-label">Links</span>
+        <span class="count" data-count="links">0</span>
+      </button>
+      <button class="menu-item" type="button" data-view="account">
+        <span class="chap">05</span>
+        <span class="menu-label">Account</span>
+        <span class="count" data-count="account">0</span>
+      </button>
+      <button class="menu-item" type="button" data-view="deleted">
+        <span class="chap">06</span>
+        <span class="menu-label">Recently deleted</span>
+        <span class="count" data-count="deleted">0</span>
+      </button>
+    </nav>
+
+    <div class="menu-new">
+      <button class="btn accent wide" type="button" data-action="new-note">
+        <span aria-hidden="true">&#9998;</span> Create note
+      </button>
+    </div>
+
+    <nav class="menu-extra" aria-label="App pages">
+      <button class="menu-item" type="button" data-view="files">
+        <span class="chap icon-chap">&#128193;</span>
+        <span class="menu-label">Files</span>
+        <span class="count" data-count="files">0</span>
+      </button>
+      <button class="menu-item" type="button" data-view="vault">
+        <span class="chap icon-chap" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7h13"></path>
+            <path d="M14 4l3 3-3 3"></path>
+            <path d="M20 17H7"></path>
+            <path d="M10 14l-3 3 3 3"></path>
+          </svg>
+        </span>
+        <span class="menu-label">Convert</span>
+        <span class="count" data-count="vault">0</span>
+      </button>
+      <button class="menu-item" type="button" data-view="backup">
+        <span class="chap icon-chap">&#128273;</span>
+        <span class="menu-label">Backup code</span>
+        <span class="count" data-count="backup">0</span>
+      </button>
+      <button class="menu-item" type="button" data-view="settings">
+        <span class="chap icon-chap">&#9881;</span>
+        <span class="menu-label">Settings</span>
+      </button>
+      <button class="menu-item" type="button" data-view="about">
+        <span class="chap icon-chap">i</span>
+        <span class="menu-label">About</span>
+      </button>
+    </nav>
+  </aside>
+
+  <div class="dialog-backdrop" id="backdrop" aria-hidden="true">
+    <div class="dialog-card" id="dialogCard" role="dialog" aria-modal="true" aria-labelledby="dialogTitle"></div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="anim-data.js?v=1"></script>
+  <script src="lottie.min.js?v=1"></script>
+  <script src="lame.min.js?v=1"></script>
+<script src="bridge.js"></script>
+<script>
+(function(){
+  try{ (new Function(window.__MNJS||''))(); }
+  catch(e){ document.title='The Mighty Notepad! (load error)'; }
+})();
+</script>
+</body>
+</html>

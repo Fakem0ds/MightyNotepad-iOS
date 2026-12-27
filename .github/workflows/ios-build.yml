@@ -1,0 +1,68 @@
+name: iOS Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: iosApp
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        working-directory: iosApp
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project MightyNotepad.xcodeproj \
+            -scheme MightyNotepad \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build 2>&1 | tee build.log
+
+      - name: Publish build log on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -f iosApp/build.log ]; then
+            (grep -n "error:" iosApp/build.log | head -80; echo "----"; tail -n 150 iosApp/build.log) > iosApp/build-tail.log
+            gh release upload ios-latest iosApp/build-tail.log --clobber || gh release create ios-latest iosApp/build-tail.log --prerelease --title "Mighty Notepad iOS latest" --notes "Build log." || true
+          fi
+
+      - name: Package IPA
+        working-directory: iosApp
+        run: |
+          rm -rf Payload MightyNotepad.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/MightyNotepad.app Payload/
+          zip -qry MightyNotepad.ipa Payload
+
+      - name: Publish IPA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete ios-latest --yes --cleanup-tag || true
+          gh release create ios-latest iosApp/MightyNotepad.ipa --prerelease --title "Mighty Notepad iOS latest" --notes "Latest unsigned IPA build."

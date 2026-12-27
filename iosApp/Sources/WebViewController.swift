@@ -1,0 +1,377 @@
+import UIKit
+import WebKit
+import UniformTypeIdentifiers
+import LocalAuthentication
+
+enum PendingImport {
+    case none
+    case storeFile
+    case backupFile
+    case folderPick
+}
+
+/// Hosts the Mighty Notepad web app and connects it to the phone (the same job
+/// MainActivity does on Android).
+final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, UIDocumentPickerDelegate {
+
+    private var webView: WKWebView!
+    private var bridge: MightyBridge!
+    private var blurView: UIVisualEffectView?
+    private var pendingImport: PendingImport = .none
+    private var pendingExportName: String = ""
+    private var fallbackLabel: UILabel?
+
+    var secureScreen = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(red: 0.98, green: 0.95, blue: 0.87, alpha: 1)
+
+        let port = LocalServer.shared.start()
+        guard port != 0 else {
+            showLoadError()
+            return
+        }
+
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.websiteDataStore = .default()
+        config.userContentController.add(self, name: "mighty")
+
+        webView = WKWebView(frame: .zero, configuration: config)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.uiDelegate = self
+        webView.navigationDelegate = self
+        webView.isOpaque = false
+        webView.backgroundColor = UIColor(red: 0.98, green: 0.95, blue: 0.87, alpha: 1)
+        webView.scrollView.backgroundColor = UIColor(red: 0.98, green: 0.95, blue: 0.87, alpha: 1)
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
+        view.addSubview(webView)
+
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+
+        bridge = MightyBridge(host: self)
+        if let url = URL(string: LocalServer.shared.baseURL + "/index.html") {
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    private func showLoadError() {
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.textColor = UIColor(red: 0.09, green: 0.09, blue: 0.07, alpha: 1)
+        label.font = UIFont.systemFont(ofSize: 17, weight: .medium)
+        label.text = "The notepad could not start.\nPlease close the app and open it again."
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
+            label.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28)
+        ])
+    }
+
+    // MARK: - Callbacks to the web page
+
+    private func jsString(_ s: String) -> String {
+        var out = "'"
+        for scalar in s.unicodeScalars {
+            switch scalar {
+            case "'": out += "\\'"
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\u{2028}": out += "\\u2028"
+            case "\u{2029}": out += "\\u2029"
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out + "'"
+    }
+
+    func eval(_ js: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    func callback(_ fn: String, _ args: [String]) {
+        let parts = args.map { jsString($0) }.joined(separator: ", ")
+        eval("window.\(fn) && window.\(fn)(\(parts))")
+    }
+
+    func onBioResult(_ value: String) {
+        eval("window.onBioResult && window.onBioResult(\(jsString(value)))")
+    }
+
+    // MARK: - WKUIDelegate (the synchronous bridge uses prompt())
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo?,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        if prompt.hasPrefix("MNB:"), let bridge = bridge {
+            let json = String(prompt.dropFirst(4))
+            guard let data = json.data(using: .utf8),
+                  let arr = try? JSONSerialization.jsonObject(with: data) as? [Any],
+                  let name = arr.first as? String else {
+                completionHandler("")
+                return
+            }
+            let args = Array(arr.dropFirst())
+            completionHandler(bridge.handle(name, args))
+            return
+        }
+        completionHandler(defaultText ?? "")
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo?,
+        completionHandler: @escaping () -> Void
+    ) {
+        completionHandler()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo?,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(true)
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if let host = url.host, host == "127.0.0.1" || host == "localhost" {
+            decisionHandler(.allow)
+            return
+        }
+        if scheme == "about" || scheme == "blob" || scheme == "data" || scheme == "javascript" {
+            decisionHandler(.allow)
+            return
+        }
+        if scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel" {
+            if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                decisionHandler(.cancel)
+                return
+            }
+        }
+        decisionHandler(.allow)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if let url = URL(string: LocalServer.shared.baseURL + "/index.html") {
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Reserved for future asynchronous messages from the page.
+    }
+
+    // MARK: - Pickers
+
+    func presentFolderPicker() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.pendingImport = .folderPick
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder], asCopy: false)
+            picker.delegate = self
+            picker.allowsMultipleSelection = false
+            picker.modalPresentationStyle = .formSheet
+            self.present(picker, animated: true, completion: nil)
+        }
+    }
+
+    func presentImportPicker(_ kind: PendingImport, types: [UTType] = [UTType.item]) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.pendingImport = kind
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+            picker.delegate = self
+            picker.allowsMultipleSelection = false
+            self.present(picker, animated: true, completion: nil)
+        }
+    }
+
+    func presentExportPicker(fileURL: URL, name: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.pendingExportName = name
+            let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
+            picker.delegate = self
+            self.present(picker, animated: true, completion: nil)
+        }
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else {
+            documentPickerWasCancelled(controller)
+            return
+        }
+        let mode = pendingImport
+        pendingImport = .none
+
+        if mode == .folderPick {
+            let scoped = url.startAccessingSecurityScopedResource()
+            bridge.storeFolder(url)
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            callback("mightyFolderPicked", [url.lastPathComponent])
+            return
+        }
+
+        if mode == .none {
+            // Export picker finished.
+            let name = pendingExportName
+            pendingExportName = ""
+            bridge.finishExport(name)
+            return
+        }
+
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        let dest = MightyPaths.pickedFile
+        try? fm.removeItem(at: dest)
+        do {
+            try fm.copyItem(at: url, to: dest)
+        } catch {
+            if mode == .storeFile {
+                callback("mightyPickedFileInfo", ["", "-1"])
+            } else if mode == .backupFile {
+                callback("mightyBackupFilePicked", [""])
+            }
+            return
+        }
+        let name = url.lastPathComponent
+        try? name.write(to: MightyPaths.pickedName, atomically: true, encoding: .utf8)
+        let size = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.int64Value ?? -1
+        if mode == .storeFile {
+            callback("mightyPickedFileInfo", [name, String(size)])
+        } else if mode == .backupFile {
+            callback("mightyBackupFilePicked", [name])
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        let mode = pendingImport
+        pendingImport = .none
+        if mode == .storeFile {
+            callback("mightyPickedFileInfo", ["", "-1"])
+        } else if mode == .backupFile {
+            callback("mightyBackupFilePicked", [""])
+        } else if mode == .folderPick {
+            callback("mightyFolderPicked", [""])
+        } else if !pendingExportName.isEmpty {
+            pendingExportName = ""
+            callback("mightyFileSaved", [""])
+        }
+    }
+
+    func finishExport(_ selectedName: String) {
+        callback("mightyFileSaved", [selectedName])
+    }
+
+    // MARK: - Sharing and Face ID
+
+    @discardableResult
+    func presentShare(items: [Any]) -> Bool {
+        var done = false
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else {
+                sem.signal()
+                return
+            }
+            let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+            if let pop = vc.popoverPresentationController {
+                pop.sourceView = self.view
+                pop.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.maxY - 60, width: 1, height: 1)
+                pop.permittedArrowDirections = []
+            }
+            self.present(vc, animated: true, completion: nil)
+            done = true
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 2)
+        return done
+    }
+
+    func authenticateBiometric() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let ctx = LAContext()
+            var err: NSError?
+            let policy = LAPolicy.deviceOwnerAuthenticationWithBiometrics
+            guard ctx.canEvaluatePolicy(policy, error: &err) else {
+                self.onBioResult("error:no fingerprint enrolled")
+                return
+            }
+            ctx.evaluatePolicy(policy, localizedReason: "Unlock The Mighty Notepad") { success, error in
+                DispatchQueue.main.async {
+                    if success {
+                        self.onBioResult("ok")
+                        return
+                    }
+                    if let laError = error as? LAError {
+                        switch laError.code {
+                        case .authenticationFailed:
+                            self.onBioResult("retry")
+                        case .userCancel, .systemCancel, .appCancel:
+                            self.onBioResult("cancel")
+                        default:
+                            self.onBioResult("error:not recognized")
+                        }
+                    } else {
+                        self.onBioResult("error:not recognized")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Private screen overlay
+
+    func updatePrivateOverlay() {
+        let active = UIApplication.shared.applicationState == .active
+        if active || !secureScreen {
+            blurView?.removeFromSuperview()
+            blurView = nil
+            return
+        }
+        guard blurView == nil else { return }
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+        blur.frame = view.bounds
+        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(blur)
+        blurView = blur
+    }
+}
