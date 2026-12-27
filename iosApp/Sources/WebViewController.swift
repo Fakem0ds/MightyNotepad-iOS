@@ -252,7 +252,7 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
             // Export picker finished.
             let name = pendingExportName
             pendingExportName = ""
-            bridge.finishExport(name)
+            callback("mightyFileSaved", [name])
             return
         }
 

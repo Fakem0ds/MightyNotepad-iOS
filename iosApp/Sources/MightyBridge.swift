@@ -283,7 +283,6 @@ final class MightyBridge {
     private func notesWrite(_ text: String) -> String {
         guard let data = text.data(using: .utf8) else { return "err|empty" }
         do {
-            try MightyPaths.appSupport.appendingPathComponent("notes.json.tmp").write(to: MightyPaths.notes, options: .atomic)
             try data.write(to: MightyPaths.notes, options: .atomic)
             return "ok|\(data.count)"
         } catch {
