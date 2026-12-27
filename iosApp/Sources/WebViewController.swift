@@ -496,6 +496,9 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
             })
             sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in
                 self.pendingMediaKind = ""
+                if k == "image/*" || k == "video/*" {
+                    self.callback("mightyPickedFileInfo", ["", "-1"])
+                }
             })
             if let pop = sheet.popoverPresentationController {
                 pop.sourceView = self.view
@@ -533,7 +536,13 @@ final class WebViewController: UIViewController, WKUIDelegate, WKNavigationDeleg
         let target = pendingMediaKind
         pendingMediaKind = ""
         picker.dismiss(animated: true) { [weak self] in
-            guard let self = self, !target.isEmpty, let provider = results.first?.itemProvider else { return }
+            guard let self = self, !target.isEmpty else { return }
+            guard let provider = results.first?.itemProvider else {
+                if target == "image/*" || target == "video/*" {
+                    self.callback("mightyPickedFileInfo", ["", "-1"])
+                }
+                return
+            }
             let isFile = self.mediaUsesPickedFile(target)
             let types = provider.registeredTypeIdentifiers
             let typeId: String?
